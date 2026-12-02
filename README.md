@@ -16,6 +16,13 @@ This guide applies to the **NVIDIA DGX Spark** and all GB10-based partner system
 - Dell GB10-based workstations
 - HP, MSI, Gigabyte, and other GB10 OEM units
 
+> **Dell Pro Max GB10 note:** Dell OEM images ship extra generic kernel packages
+> that leave a second GRUB boot entry, so a fresh host can silently reboot into
+> the generic kernel. The `nvidia_stack` role now discovers and purges those
+> versioned generic packages automatically, keeping the NVIDIA HWE kernel as the
+> only boot target. The two ConnectX-7 ports and the `enP7s7` wired NICs are
+> covered by the [`doca_ofed`](playbooks/roles/doca_ofed) role like the ASUS units.
+
 The GB10 is an **ARM64** platform. All packages, ISOs, and repo URLs must use the **arm64** variant.
 
 ## Hardware
@@ -57,7 +64,7 @@ may trail the DGX Spark Founders Edition by a release or two.
 | Component           | Version        | Notes                                      |
 |---------------------|----------------|--------------------------------------------|
 | DGX OS              | 7.5.0          | Reference baseline (Founders Edition)      |
-| NVIDIA GPU Driver   | 580.178.04     | Open kernel modules, required for Blackwell|
+| NVIDIA GPU Driver   | 580.196.11     | Open kernel modules, required for Blackwell|
 | NVIDIA CUDA Toolkit | 13.0           |                                            |
 | Canonical Kernel    | 6.17 (HWE)     | 6.17.0-1032-nvidia                         |
 | Ubuntu Base         | 24.04 LTS      | arm64                                      |

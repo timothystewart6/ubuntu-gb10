@@ -9,10 +9,14 @@
 # from the tarball now so a fresh host has the Signed-By files before the first
 # apt update. The broken sources files inside the tarball are intentionally not
 # extracted - we write the corrected versions below.
+# The pipeline needs a real shell: with ansible.builtin.command the pipe is
+# passed literally to curl and the extraction fails on a fresh host that has no
+# keyrings yet (the `creates` guard only skips hosts that already have them).
 - name: Bootstrap NVIDIA repo keyrings from dgx-repo-files.tgz
-  ansible.builtin.command: >
-    curl -fsSL https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/dgx-repo-files.tgz
-    | tar xzf - -C / ./usr/share/keyrings ./etc/apt/preferences.d
+  ansible.builtin.shell: |
+    set -o pipefail
+    curl -fsSL https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/dgx-repo-files.tgz \
+      | tar xzf - -C / ./usr/share/keyrings ./etc/apt/preferences.d
   args:
     creates: /usr/share/keyrings/dgx_debian_prod.gpg
   changed_when: false
@@ -108,6 +112,95 @@
       - nvidia-peermem-loader
     state: present
 
+- name: Discover the generic kernel packages actually installed
+  # Vendor images ship differently named generic kernel builds. The Dell Pro
+  # Max GB10 shipped linux-image-unsigned-<ver>-generic,
+  # linux-main-modules-<ver>-generic, and linux-hwe-<major>-{headers,tools}-<ver>,
+  # none of which a fixed list would name, so a generic entry stayed in the
+  # GRUB menu and the host booted the generic kernel after provisioning.
+  # Patterns stay versioned (linux-*-<ver>-generic, linux-hwe-*-<ver>) so vendor
+  # metas such as linux-headers-generic are never auto-removed - only the
+  # configured list changes those.
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - -W
+      - "-f=${Package}\n"
+      - linux-image-*-generic
+      - linux-image-unsigned-*-generic
+      - linux-modules-*-generic
+      - linux-main-modules-*-generic
+      - linux-headers-*-generic
+      - linux-tools-*-generic
+      - linux-hwe-*-headers-*
+      - linux-hwe-*-tools-*
+  register: nvidia_stack_generic_kernel_packages
+  changed_when: false
+  failed_when: false
+  when: nvidia_stack_purge_generic_kernels | bool
+
+- name: Combine the configured and discovered generic kernel packages to purge
+  ansible.builtin.set_fact:
+    nvidia_stack_purge_list: >-
+      {{ (nvidia_stack_purge_kernels
+          + (nvidia_stack_generic_kernel_packages.stdout_lines | default([])))
+         | unique | sort }}
+
+- name: Purge the generic kernel packages
+  # Keep only the NVIDIA HWE kernel as the default boot target. The generic
+  # packages are purged (status "rc"), leaving the nvidia kernel as the sole
+  # bootable entry (GRUB_DEFAULT=0 -> nvidia) so a freshly provisioned GB10 never
+  # falls back to a vendor generic kernel on reboot.
+  ansible.builtin.apt:
+    name: "{{ nvidia_stack_purge_list }}"
+    state: absent
+    purge: true
+  when: nvidia_stack_purge_list | length > 0
+
+- name: Check current Secure Boot state
+  ansible.builtin.command: mokutil --sb-state
+  register: nvidia_stack_sb_state
+  changed_when: false
+  failed_when: false
+
+- name: Check if the MOK key is already enrolled
+  ansible.builtin.command: mokutil --test-key /var/lib/shim-signed/mok/MOK.der
+  register: nvidia_stack_mok_status
+  changed_when: false
+  failed_when: false
+
+- name: Record whether a MOK enrollment is pending (defer automatic reboots)
+  # On a Secure Boot host the MOK certificate for the NVIDIA kernel modules must
+  # be enrolled at the UEFI console before any reboot that tries to load them.
+  # Stage the import here (before the HWE kernel reboot) and suppress the two
+  # automatic reboots while enrollment is pending so the operator controls that
+  # one reboot and can watch the console. Without a password or with Secure Boot
+  # off this stays false and the role reboots automatically as before.
+  ansible.builtin.set_fact:
+    nvidia_stack_mok_pending: >-
+      {{ ('SecureBoot enabled' in nvidia_stack_sb_state.stdout)
+         and ('is not enrolled' in nvidia_stack_mok_status.stdout)
+         and (mok_password | length > 0) }}
+
+- name: Queue MOK key for enrollment (Secure Boot + not enrolled + password set)
+  ansible.builtin.shell: |
+    set -o pipefail
+    printf '%s\n%s\n' "{{ mok_password }}" "{{ mok_password }}" \
+      | mokutil --import /var/lib/shim-signed/mok/MOK.der
+  when: nvidia_stack_mok_pending
+  no_log: true
+
+- name: Warn that a reboot + MOK console enrollment is required
+  ansible.builtin.debug:
+    msg: >
+      ACTION REQUIRED: A reboot is required to load the new HWE kernel and NVIDIA
+      modules. On this Secure Boot host, reboot now and watch the console for the
+      blue "Perform MOK management" screen. Enroll the MOK key using the
+      mok_password. NVIDIA kernel modules will not load under Secure Boot until
+      this is done. The playbook defers its automatic reboot while enrollment is
+      pending.
+  when: nvidia_stack_mok_pending
+
 - name: Install NVIDIA system metapackages
   ansible.builtin.apt:
     name:
@@ -121,7 +214,9 @@
     reboot_timeout: 300
     post_reboot_delay: 30
     msg: "Rebooting to load HWE kernel"
-  when: hwe_kernel_install.changed
+  when:
+    - hwe_kernel_install.changed
+    - not nvidia_stack_mok_pending
 
 - name: Install NVIDIA driver pinning package
   ansible.builtin.apt:
@@ -149,7 +244,9 @@
     reboot_timeout: 300
     post_reboot_delay: 30
     msg: "Rebooting to load NVIDIA kernel modules"
-  when: "'nvidia' not in lsmod_out.stdout"
+  when:
+    - "'nvidia' not in lsmod_out.stdout"
+    - not nvidia_stack_mok_pending
 
 - name: Enable NVIDIA persistence daemon and DCGM (starts after MOK enrollment + reboot)
   ansible.builtin.systemd:
@@ -203,10 +300,17 @@
     state: present
 
 - name: Pin nvidia-modprobe to driver version (prevent version mismatch crashes)
-  ansible.builtin.apt:
-    name: "nvidia-modprobe={{ nvidia_package_version }}"
-    state: present
-    allow_downgrade: yes
+  block:
+    - name: Install nvidia-modprobe pinned to the driver version
+      ansible.builtin.apt:
+        name: "nvidia-modprobe={{ nvidia_package_version }}"
+        state: present
+        allow_downgrade: yes
+  rescue:
+    - name: Fall back to unpinned nvidia-modprobe if pinned version unavailable
+      ansible.builtin.apt:
+        name: nvidia-modprobe
+        state: present
 
 # nvidia-container-toolkit 1.19+ defaults to mode = "auto", which activates
 # CDI mode when CDI device specs are present (/etc/cdi). CDI mode does NOT

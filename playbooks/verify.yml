@@ -34,6 +34,33 @@
         fail_msg: "Expected nvidia HWE kernel, got {{ ansible_facts['kernel'] }}"
         success_msg: "Kernel: {{ ansible_facts['kernel'] }}"
 
+    - name: Check no generic kernel packages remain installed
+      # Mirrors the nvidia_stack purge patterns (versioned only - vendor metas
+      # are never matched). Ensures a reboot cannot silently fall back to a
+      # vendor-shipped generic kernel.
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - "-f=${Package}\n"
+          - linux-image-*-generic
+          - linux-image-unsigned-*-generic
+          - linux-modules-*-generic
+          - linux-main-modules-*-generic
+          - linux-headers-*-generic
+          - linux-tools-*-generic
+          - linux-hwe-*-headers-*
+          - linux-hwe-*-tools-*
+      register: generic_kernels
+      changed_when: false
+      failed_when: false
+
+    - name: Assert only the NVIDIA HWE kernel is installed
+      ansible.builtin.assert:
+        that: generic_kernels.stdout | length == 0
+        fail_msg: "Generic kernel packages still installed: {{ generic_kernels.stdout | trim }}. Run site.yml --tags nvidia_stack to purge them."
+        success_msg: "Generic kernels: none installed"
+
     - name: List generated locales
       ansible.builtin.command: locale -a
       environment:
