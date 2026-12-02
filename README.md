@@ -20,8 +20,10 @@ This guide applies to the **NVIDIA DGX Spark** and all GB10-based partner system
 > that leave a second GRUB boot entry, so a fresh host can silently reboot into
 > the generic kernel. The `nvidia_stack` role now discovers and purges those
 > versioned generic packages automatically, keeping the NVIDIA HWE kernel as the
-> only boot target. The two ConnectX-7 ports and the `enP7s7` wired NICs are
-> covered by the [`doca_ofed`](playbooks/roles/doca_ofed) role like the ASUS units.
+> only boot target. The ConnectX-7 NIC pair is covered by the
+> [`doca_ofed`](playbooks/roles/doca_ofed) role, and the wired management NIC
+> (`enP7s7`, a Realtek 8127) uses the same predictable PCI naming as the ASUS
+> units.
 
 The GB10 is an **ARM64** platform. All packages, ISOs, and repo URLs must use the **arm64** variant.
 
