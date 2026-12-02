@@ -114,6 +114,13 @@ At the **blue "Perform MOK management" screen** that appears before GRUB:
 > immediately after POST. If you miss it, the enrollment stays queued - just reboot
 > and watch again.
 
+> **Remote/KVM tip:** the 10 second window is easy to miss over an out-of-band
+> console. Extend it before rebooting with `sudo mokutil --timeout 300` (the
+> flag takes a timeout in seconds); the timeout applies to the next boot's MOK
+> screen. The `nvidia_stack` role stages `mokutil --import` before its kernel
+> reboot and defers that reboot while enrollment is pending, so you have time
+> to reach the console.
+
 After reboot, verify the driver loads:
 
 ```bash

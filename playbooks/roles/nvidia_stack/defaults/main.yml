@@ -5,3 +5,12 @@ cuda_version: "13-0"
 # sync with the cuda_version toolkit line (13-0 <-> 13.x). Override if the
 # container image tag diverges from the toolkit line.
 cuda_base_image_tag: "13.2.0"
+
+# Kernel hygiene - purge generic kernel packages so the NVIDIA HWE kernel is the
+# sole (default) boot target. Discovery below matches versioned generic packages
+# (linux-*-<ver>-generic and linux-hwe-*-<ver>) so versionless vendor metas are
+# never auto-removed. Add any explicit packages to purge (e.g. a leftover
+# linux-image-generic-hwe-24.04 metapackage) via
+# -e nvidia_stack_purge_kernels='["linux-image-generic-hwe-24.04"]'.
+nvidia_stack_purge_kernels: []
+nvidia_stack_purge_generic_kernels: true

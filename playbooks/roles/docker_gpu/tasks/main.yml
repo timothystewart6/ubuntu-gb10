@@ -30,17 +30,27 @@
       - nv-docker-options
     state: present
 
+- name: Check current Secure Boot state
+  ansible.builtin.command: mokutil --sb-state
+  register: docker_gpu_sb_state
+  changed_when: false
+  failed_when: false
+
 - name: Check if MOK key is enrolled
   ansible.builtin.command: mokutil --test-key /var/lib/shim-signed/mok/MOK.der
   register: mok_status
   changed_when: false
   failed_when: false
 
+# The MOK queue is staged by nvidia_stack before the kernel reboot. These tasks
+# are a Secure-Boot-gated guard and re-check the state so hosts with Secure Boot
+# off never get MOK messages.
 - name: Queue MOK key for enrollment
   ansible.builtin.shell: printf '%s\n%s\n' "{{ mok_password }}" "{{ mok_password }}" | mokutil --import /var/lib/shim-signed/mok/MOK.der
   when:
     - mok_password | length > 0
     - "'is not enrolled' in mok_status.stdout"
+    - "'SecureBoot enabled' in docker_gpu_sb_state.stdout"
   no_log: true
 
 - name: Warn - manual MOK enrollment required after reboot
@@ -53,6 +63,7 @@
   when:
     - mok_password | length > 0
     - "'is not enrolled' in mok_status.stdout"
+    - "'SecureBoot enabled' in docker_gpu_sb_state.stdout"
 
 - name: Warn - MOK enrollment skipped (no mok_password set)
   ansible.builtin.debug:
@@ -62,6 +73,7 @@
   when:
     - mok_password | length == 0
     - "'is not enrolled' in mok_status.stdout"
+    - "'SecureBoot enabled' in docker_gpu_sb_state.stdout"
 
 - name: Write Docker daemon config with NVIDIA as default runtime
   ansible.builtin.copy:

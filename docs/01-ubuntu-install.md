@@ -298,6 +298,12 @@ sudo hostnamectl set-hostname gb10-1
 hostnamectl
 ```
 
+> **Tip:** if your DHCP server pushes a hostname (e.g. from a central DHCP/DNS
+> reservation for the MAC), it can override the transient hostname after every
+> lease renewal even though the static hostname is correct. Add
+> `dhcp4-overrides: {use-hostname: false}` to the interface's `dhcp4: true`
+> stanza in `/etc/netplan/*.yaml` and run `sudo netplan apply` to stop that.
+
 ---
 
 ## Step 5 - Deploy SSH Key
